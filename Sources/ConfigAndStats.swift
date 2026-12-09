@@ -151,6 +151,14 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
 }()
 
 @MainActor final class DockTracker {
+    static let shared = DockTracker()
+    private var completions: [@MainActor (CGRect?, String, Bool) -> Void] = []
+    private var lastResult: (CGRect?, String, Bool)?
+    private var lastFetch = -Double.infinity
+    nonisolated static func isAutoHideEnabled() -> Bool {
+        UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+    }
+    private(set) var hasGeometry = false
     private(set) var isTrusted = false
     private var warned = false
     private var fetching = false
@@ -178,6 +186,12 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
 
     /// Asynchronously query the Dock icon area frame so Accessibility IPC never blocks the 60fps main loop.
     func fetchFrame(_ completion: @escaping @MainActor (CGRect?, String, Bool) -> Void) {
+        // One asynchronous CoreDock/AX query services all display scenes.
+        if let result = lastResult, CACurrentMediaTime() - lastFetch < 0.07 {
+            completion(result.0, result.1, result.2)
+            return
+        }
+        completions.append(completion)
         guard !fetching else { return }
         fetching = true
         let wasWarned = warned
@@ -187,11 +201,16 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
                 guard let self = self else { return }
                 self.fetching = false
                 self.isTrusted = nowTrusted
+                self.hasGeometry = rect != nil
                 if shouldWarn {
                     self.warned = true
-                    print("❄︎ 想精确贴合程序坞：请到「系统设置 → 隐私与安全性 → 辅助功能」勾选本应用（目前将按屏幕底部估算程序坞区域）。")
+                    print("❄︎ 想精确贴合程序坞：请到「系统设置 → 隐私与安全性 → 辅助功能」勾选本应用（定位失败时暂不显示 Dock 积雪，以免出现在错误屏幕）。")
                 }
-                completion(rect, err, nowTrusted)
+                self.lastResult = (rect, err, nowTrusted)
+                self.lastFetch = CACurrentMediaTime()
+                let callbacks = self.completions
+                self.completions.removeAll()
+                for callback in callbacks { callback(rect, err, nowTrusted) }
             }
         }
     }

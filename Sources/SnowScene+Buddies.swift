@@ -106,6 +106,28 @@ extension SnowScene {
         }
     }
 
+    /// Reconcile local nodes after the shared counts have been changed once.
+    func syncBuddyCounts() {
+        if !Cfg.dockBuddyEnabled { setupBuddiesIfNeeded(); return }
+        for kind in BuddyKind.allCases {
+            let desired = Cfg.buddyCounts[kind.rawValue]
+            while buddies.filter({ $0.kind == kind }).count > desired {
+                guard let idx = buddies.lastIndex(where: { $0.kind == kind }) else { break }
+                let buddy = buddies.remove(at: idx)
+                if draggedBuddy === buddy { draggedBuddy = nil }
+                buddy.ladderNode?.removeFromParent()
+                buddy.parachuteNode?.removeFromParent()
+                buddy.root.removeAllActions()
+                buddy.root.removeFromParent()
+            }
+            var count = buddies.filter { $0.kind == kind }.count
+            while count < desired {
+                spawnSingleBuddy(kind: kind, nth: count)
+                count += 1
+            }
+        }
+    }
+
     func setDockBuddyEnabled(_ on: Bool) {
         Cfg.dockBuddyEnabled = on
         setupBuddiesIfNeeded()
@@ -973,7 +995,7 @@ extension SnowScene {
     func stepBuddies(_ dt: CGFloat) {
         guard Cfg.dockBuddyEnabled else { return }
         setupBuddiesIfNeeded()
-        let m = NSEvent.mouseLocation
+        let m = localMouse
 
         for b in buddies {
             if b.jellyWobbleT > 0 { b.jellyWobbleT = max(0, b.jellyWobbleT - dt) }

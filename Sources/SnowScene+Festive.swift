@@ -35,7 +35,7 @@ extension SnowScene {
         guard Cfg.garlandsEnabled, size.width > 120 else { return }
 
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
-        let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
+        let barBottomY = display.visibleFrame.maxY - display.frame.minY
         let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
@@ -51,7 +51,7 @@ extension SnowScene {
         let amp = 0.22 + Cfg.garlandTwinkle * 0.65
         let musicBoost: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : 1.0
 
-        let m = NSEvent.mouseLocation
+        let m = localMouse
         let mdx = m.x - lastGarlandMouse.x
         let mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
         lastGarlandMouse = m
@@ -108,7 +108,7 @@ extension SnowScene {
             wasMouseInDock = false
             return
         }
-        let m = NSEvent.mouseLocation
+        let m = localMouse
         // 光标进入 Dock 图标区（y 覆盖放大后上弹的图标高度，x 覆盖整个 Dock 宽度，排除正拖动雪球/伙伴/圣诞树）
         let inDock = (dragBall == nil && draggedBuddy == nil && draggedTree == nil)
             && m.y >= 0 && m.y <= dr.maxY + 18
@@ -476,7 +476,7 @@ extension SnowScene {
             for _ in 0..<18 {
                 spawnBurstParticles(at: CGPoint(x: top.x + rnd(-26, 26), y: top.y + rnd(-10, 26)), hearts: false)
             }
-            if Cfg.jingle { Jingle.shared.playSantaArrival() }
+            if allowsAudio && Cfg.jingle { Jingle.shared.playSantaArrival() }
         }
     }
 
@@ -1469,7 +1469,7 @@ extension SnowScene {
 
     // MARK: Reindeer flyby
 
-    func startReindeer(forceWithSanta: Bool? = nil) {
+    func startReindeer(forceWithSanta: Bool? = nil, userInitiated: Bool = false) {
         let withSanta = forceWithSanta ?? Cfg.santaWithReindeer
         if forceWithSanta != nil {
             reindeer?.removeAllActions()
@@ -1498,9 +1498,9 @@ extension SnowScene {
         r.zPosition = 600
         world.addChild(r)
         reindeer = r
-        if withSanta {
+        if withSanta && (allowsAudio || userInitiated) {
             Jingle.shared.playSantaArrival()
-        } else if Cfg.jingle {
+        } else if Cfg.jingle && (allowsAudio || userInitiated) {
             Jingle.shared.play()
         }
 

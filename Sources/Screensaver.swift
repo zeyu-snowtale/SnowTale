@@ -474,60 +474,61 @@ final class AuroraClockOverlayView: NSView {
 }
 
 @MainActor final class AuroraScreensaverController {
-    private var panel: NSPanel?
-    private var clockOverlay: AuroraClockOverlayView?
+    private var panels: [NSPanel] = []
+    private var clockOverlays: [AuroraClockOverlayView] = []
     private var clockTimer: Timer?
     private var eventMonitors: [Any] = []
     private var startMouse = CGPoint.zero
     private var openTime: TimeInterval = 0
     private var cursorHidden = false
-    var isActive: Bool { panel != nil }
+    var isActive: Bool { !panels.isEmpty }
 
     func start() {
-        guard panel == nil, let screen = NSScreen.screens.first else { return }
-        let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                        backing: .buffered, defer: false)
-        p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 5)
-        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
-        p.isOpaque = true
-        p.backgroundColor = .black
-        p.alphaValue = 0
+        guard panels.isEmpty, !NSScreen.screens.isEmpty else { return }
+        for screen in NSScreen.screens {
+            let p = NSPanel(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+            p.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 5)
+            p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+            p.isOpaque = true
+            p.backgroundColor = .black
+            p.alphaValue = 0
 
-        let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        let sk = SKView(frame: container.bounds)
-        sk.autoresizingMask = [.width, .height]
-        sk.preferredFramesPerSecond = 60
-        let sc = AuroraScreensaverScene(size: screen.frame.size)
-        sc.scaleMode = .resizeFill
-        sk.presentScene(sc)
-        container.addSubview(sk)
+            let container = NSView(frame: NSRect(origin: .zero, size: screen.frame.size))
+            let sk = SKView(frame: container.bounds)
+            sk.autoresizingMask = [.width, .height]
+            sk.preferredFramesPerSecond = 60
+            let sc = AuroraScreensaverScene(size: screen.frame.size)
+            sc.scaleMode = .resizeFill
+            sk.presentScene(sc)
+            container.addSubview(sk)
 
-        let overlay = AuroraClockOverlayView(frame: container.bounds)
-        container.addSubview(overlay)
-        NSLayoutConstraint.activate([
-            overlay.topAnchor.constraint(equalTo: container.topAnchor),
-            overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-            overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            overlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-        ])
-        clockOverlay = overlay
+            let overlay = AuroraClockOverlayView(frame: container.bounds)
+            container.addSubview(overlay)
+            NSLayoutConstraint.activate([
+                overlay.topAnchor.constraint(equalTo: container.topAnchor),
+                overlay.bottomAnchor.constraint(equalTo: container.bottomAnchor),
+                overlay.leadingAnchor.constraint(equalTo: container.leadingAnchor),
+                overlay.trailingAnchor.constraint(equalTo: container.trailingAnchor),
+            ])
+            clockOverlays.append(overlay)
+
+            p.contentView = container
+            p.setFrame(screen.frame, display: true)
+            p.orderFrontRegardless()
+            panels.append(p)
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.45
+                p.animator().alphaValue = 1.0
+            }
+        }
         clockTimer?.invalidate()
         clockTimer = Timer.scheduledTimer(timeInterval: 1.0, target: self, selector: #selector(tickClock), userInfo: nil, repeats: true)
-
-        p.contentView = container
-        p.setFrame(screen.frame, display: true)
-        p.orderFrontRegardless()
-        panel = p
         startMouse = NSEvent.mouseLocation
         openTime = CACurrentMediaTime()
         if !cursorHidden {
             NSCursor.hide()
             cursorHidden = true
-        }
-
-        NSAnimationContext.runAnimationGroup { ctx in
-            ctx.duration = 0.45
-            p.animator().alphaValue = 1.0
         }
 
         let mask: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDown, .rightMouseDown, .keyDown]
@@ -541,7 +542,7 @@ final class AuroraClockOverlayView: NSView {
     }
 
     @objc private func tickClock() {
-        clockOverlay?.refresh()
+        clockOverlays.forEach { $0.refresh() }
     }
 
     private func handleExitEvent(_ ev: NSEvent) {
@@ -560,19 +561,21 @@ final class AuroraClockOverlayView: NSView {
         }
         clockTimer?.invalidate()
         clockTimer = nil
-        clockOverlay = nil
+        clockOverlays.removeAll()
         for m in eventMonitors { NSEvent.removeMonitor(m) }
         eventMonitors.removeAll()
-        guard let p = panel else { return }
-        panel = nil
-        NSAnimationContext.runAnimationGroup({ ctx in
-            ctx.duration = 0.28
-            p.animator().alphaValue = 0
-        }, completionHandler: {
-            Task { @MainActor in
-                p.contentView?.subviews.compactMap { $0 as? SKView }.forEach { $0.isPaused = true }
-                p.orderOut(nil)
-            }
-        })
+        let closing = panels
+        panels.removeAll()
+        for p in closing {
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.28
+                p.animator().alphaValue = 0
+            }, completionHandler: {
+                Task { @MainActor in
+                    p.contentView?.subviews.compactMap { $0 as? SKView }.forEach { $0.isPaused = true }
+                    p.orderOut(nil)
+                }
+            })
+        }
     }
 }

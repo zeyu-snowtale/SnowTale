@@ -30,12 +30,13 @@ extension SnowScene {
         garlandBulbs.removeAll()
         for entry in windowGarlands.values { entry.node.removeFromParent() }
         windowGarlands.removeAll()
+        windowGarlandMasks.removeAll()
 
         garlandRoot.isHidden = !Cfg.garlandsEnabled
         guard Cfg.garlandsEnabled, size.width > 120 else { return }
 
         // 紧贴系统顶部状态栏（菜单栏）正下方分界线挂一条横跨桌面顶部的精致长彩灯（垂坠弧度稍大，柔和优雅）
-        let barBottomY = NSScreen.screens.first?.visibleFrame.maxY ?? (size.height - 28)
+        let barBottomY = displayScreen.visibleFrame.maxY - displayScreen.frame.minY
         let (barGarland, barBulbs) = makeWindowGarland(width: size.width + 20, sag: 18.0, swagTargetW: 148)
         barGarland.position = CGPoint(x: -10, y: barBottomY)
         barGarland.zPosition = 5.6
@@ -51,7 +52,7 @@ extension SnowScene {
         let amp = 0.22 + Cfg.garlandTwinkle * 0.65
         let musicBoost: CGFloat = HolidayPlayer.shared.isPlaying ? 1.45 : 1.0
 
-        let m = NSEvent.mouseLocation
+        let m = mousePoint
         let mdx = m.x - lastGarlandMouse.x
         let mMoved = hypot(mdx, m.y - lastGarlandMouse.y) > 1.5
         lastGarlandMouse = m
@@ -108,7 +109,7 @@ extension SnowScene {
             wasMouseInDock = false
             return
         }
-        let m = NSEvent.mouseLocation
+        let m = mousePoint
         // 光标进入 Dock 图标区（y 覆盖放大后上弹的图标高度，x 覆盖整个 Dock 宽度，排除正拖动雪球/伙伴/圣诞树）
         let inDock = (dragBall == nil && draggedBuddy == nil && draggedTree == nil)
             && m.y >= 0 && m.y <= dr.maxY + 18
@@ -223,35 +224,65 @@ extension SnowScene {
         if !Cfg.garlandsEnabled {
             for entry in windowGarlands.values { entry.node.removeFromParent() }
             windowGarlands.removeAll()
+            windowGarlandMasks.removeAll()
             return
         }
         let activeIDs = Set(order.prefix(8).map { $0.id })
         for (id, entry) in windowGarlands where !activeIDs.contains(id) {
             entry.node.removeFromParent()
             windowGarlands.removeValue(forKey: id)
+            windowGarlandMasks.removeValue(forKey: id)
         }
+        let screenGarlandY = displayScreen.visibleFrame.maxY - displayScreen.frame.minY
         for item in order.prefix(8) {
             let r = item.rect
-            // 仅给顶部未被遮挡的可见窗口挂载精致彩灯
-            let topMid = CGPoint(x: r.midX, y: r.maxY - 2)
-            var occluded = false
-            for front in order {
-                if front.id == item.id { break }
-                if front.rect.contains(topMid) { occluded = true; break }
-            }
-            if occluded || r.width < 140 || r.maxY > size.height - 16 {
+            // The screen garland occupies the top band. A maximized (or nearly
+            // maximized) window must not add a second garland in that band.
+            if r.width < 140 || r.maxY >= screenGarlandY - 44 {
                 windowGarlands[item.id]?.node.isHidden = true
                 continue
             }
+            // The overlay is above every macOS window. Mask the entire garland
+            // against all windows in front of its host, including partial overlap.
+            let garlandBand = CGRect(x: r.minX, y: r.maxY - 60, width: r.width, height: 80)
+            let rawIndex = orderRawIdx[item.id] ?? Int.max
+            let cuts = frontOccluders.prefix(while: { $0.rawIdx < rawIndex })
+                .map { $0.rect.intersection(garlandBand) }
+                .filter { !$0.isNull && !$0.isEmpty }
             if let existing = windowGarlands[item.id], abs(existing.width - r.width) < 4 {
                 existing.node.isHidden = false
                 existing.node.position = CGPoint(x: r.minX, y: r.maxY)
             } else {
                 windowGarlands[item.id]?.node.removeFromParent()
-                let (node, bulbs) = makeWindowGarland(width: r.width)
-                node.position = CGPoint(x: r.minX, y: r.maxY)
-                world.addChild(node)
-                windowGarlands[item.id] = (node, r.width, bulbs)
+                windowGarlandMasks.removeValue(forKey: item.id)
+                let (lights, bulbs) = makeWindowGarland(width: r.width)
+                let crop = SKCropNode()
+                crop.position = CGPoint(x: r.minX, y: r.maxY)
+                crop.zPosition = 5.4
+                lights.zPosition = 0
+                crop.addChild(lights)
+                world.addChild(crop)
+                windowGarlands[item.id] = (crop, r.width, bulbs)
+            }
+            if windowGarlandMasks[item.id] != cuts,
+               let crop = windowGarlands[item.id]?.node as? SKCropNode {
+                let image = NSImage(size: NSSize(width: r.width, height: 80), flipped: false) { rect in
+                    guard let ctx = NSGraphicsContext.current?.cgContext else { return false }
+                    ctx.setFillColor(NSColor.white.cgColor)
+                    ctx.fill(rect)
+                    ctx.setBlendMode(.clear)
+                    for cut in cuts {
+                        ctx.fill(CGRect(x: cut.minX - r.minX,
+                                        y: cut.minY - garlandBand.minY,
+                                        width: cut.width, height: cut.height))
+                    }
+                    return true
+                }
+                let mask = SKSpriteNode(texture: SKTexture(image: image),
+                                        size: CGSize(width: r.width, height: 80))
+                mask.position = CGPoint(x: r.width / 2, y: -20)
+                crop.maskNode = mask
+                windowGarlandMasks[item.id] = cuts
             }
         }
     }

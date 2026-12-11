@@ -151,6 +151,9 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
 }()
 
 @MainActor final class DockTracker {
+    static func isAutoHideEnabled() -> Bool {
+        UserDefaults(suiteName: "com.apple.dock")?.bool(forKey: "autohide") ?? false
+    }
     private(set) var isTrusted = false
     private var warned = false
     private var fetching = false

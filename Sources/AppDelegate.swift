@@ -4,6 +4,9 @@ import SpriteKit
 @MainActor final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: OverlayWindow!
     var scene: SnowScene!
+    private var overlays: [(screen: NSScreen, window: OverlayWindow, scene: SnowScene)] = []
+    private func forEachScene(_ body: (SnowScene) -> Void) { overlays.forEach { body($0.scene) } }
+    private func forEachWindow(_ body: (OverlayWindow) -> Void) { overlays.forEach { body($0.window) } }
     var statusItem: NSStatusItem!
     var statusIconView: RotatingSnowflakeView?
     var settingsPanel: SettingsPanel?
@@ -153,35 +156,7 @@ import SpriteKit
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        guard let screen = NSScreen.screens.first else { return }
-        window = OverlayWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
-                               backing: .buffered, defer: false)
-        window.hidesOnDeactivate = false
-        window.becomesKeyOnlyIfNeeded = true
-        window.isOpaque = false
-        window.backgroundColor = .clear
-        window.hasShadow = false
-        window.ignoresMouseEvents = true
-        window.sharingType = .none
-        window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
-        window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
-
-        let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
-        view.allowsTransparency = true
-        view.preferredFramesPerSecond = targetFrameRate()
-        view.ignoresSiblingOrder = true
-        scene = SnowScene(size: screen.frame.size)
-        scene.scaleMode = .resizeFill
-        scene.onFullscreenChange = { [weak self] isFS in
-            self?.handleFullscreenState(isFS)
-        }
-        scene.onDockStatusChange = { [weak self] in
-            if self?.settingsShown == true { self?.refreshSettingsView() }
-        }
-        view.presentScene(scene)
-        window.contentView = view
-        window.setFrame(screen.frame, display: true)
-        window.orderFrontRegardless()
+        rebuildOverlays()
 
         HolidayPlayer.shared.onStateChange = { [weak self] in
             if self?.settingsShown == true { self?.refreshMusicUI() }
@@ -203,6 +178,56 @@ import SpriteKit
         idleTimer = Timer.scheduledTimer(timeInterval: 5.0, target: self, selector: #selector(checkIdleScreensaver), userInfo: nil, repeats: true)
     }
 
+    private func makeOverlay(on screen: NSScreen) -> (NSScreen, OverlayWindow, SnowScene) {
+        let overlay = OverlayWindow(contentRect: screen.frame, styleMask: [.borderless, .nonactivatingPanel],
+                               backing: .buffered, defer: false)
+        overlay.hidesOnDeactivate = false
+        overlay.becomesKeyOnlyIfNeeded = true
+        overlay.isOpaque = false
+        overlay.backgroundColor = .clear
+        overlay.hasShadow = false
+        overlay.ignoresMouseEvents = true
+        overlay.sharingType = .none
+        overlay.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
+        overlay.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+
+        let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
+        view.allowsTransparency = true
+        view.preferredFramesPerSecond = targetFrameRate()
+        view.ignoresSiblingOrder = true
+        let snowScene = SnowScene(size: screen.frame.size)
+        snowScene.displayScreen = screen
+        snowScene.scaleMode = .resizeFill
+        snowScene.onFullscreenChange = { [weak self, weak overlay] isFS in
+            guard let overlay else { return }
+            self?.handleFullscreenState(isFS, window: overlay, scene: snowScene)
+        }
+        snowScene.onDockStatusChange = { [weak self] in
+            if self?.settingsShown == true { self?.refreshSettingsView() }
+        }
+        view.presentScene(snowScene)
+        overlay.contentView = view
+        overlay.setFrame(screen.frame, display: true)
+        overlay.orderFrontRegardless()
+        return (screen, overlay, snowScene)
+    }
+
+    private func rebuildOverlays() {
+        overlays.forEach { $0.window.orderOut(nil); $0.window.close() }
+        overlays = NSScreen.screens.map { makeOverlay(on: $0) }
+        window = overlays.first?.window
+        scene = overlays.first?.scene
+        for item in overlays {
+            if stopRequested {
+                item.scene.isPaused = true
+                (item.window.contentView as? SKView)?.isPaused = true
+                item.window.orderOut(nil)
+            } else if item.scene.hasFullscreenApp && !Cfg.showOverFullscreen {
+                handleFullscreenState(true, window: item.window, scene: item.scene)
+            }
+        }
+    }
+
     @objc func checkIdleScreensaver() {
         guard Cfg.screensaverIdleSeconds > 0, !auroraSaver.isActive else { return }
         let idle = CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: CGEventType(rawValue: ~0)!)
@@ -218,41 +243,45 @@ import SpriteKit
     }
 
     @objc func spaceChanged() {
-        scene.noteSpaceChange()
-        scene.dockAcc = 1.0
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        window.orderFrontRegardless()
-        (window.contentView as? SKView)?.isPaused = false
+        for item in overlays {
+            item.scene.noteSpaceChange()
+            item.scene.dockAcc = 1.0
+            guard !item.scene.isPaused, !stopRequested, !item.scene.hasFullscreenApp || Cfg.showOverFullscreen else { continue }
+            item.window.orderFrontRegardless()
+            (item.window.contentView as? SKView)?.isPaused = false
+        }
         refreshStatusTitle()
     }
 
     @objc func suspendRendering() {
-        (window.contentView as? SKView)?.isPaused = true
+        forEachWindow { ($0.contentView as? SKView)?.isPaused = true }
     }
 
     @objc func resumeRendering() {
-        guard !scene.isPaused, !stopRequested, !hiddenForFullscreen else { return }
-        (window.contentView as? SKView)?.isPaused = false
+        guard !stopRequested else { return }
+        for item in overlays where !item.scene.isPaused && item.window.isVisible {
+            (item.window.contentView as? SKView)?.isPaused = false
+        }
         refreshStatusTitle()
     }
 
-    func handleFullscreenState(_ isFullscreen: Bool) {
+    func handleFullscreenState(_ isFullscreen: Bool, window targetWindow: OverlayWindow, scene targetScene: SnowScene) {
         if !Cfg.showOverFullscreen && isFullscreen && !stopRequested {
-            guard !hiddenForFullscreen else { return }
-            hiddenForFullscreen = true
-            (window.contentView as? SKView)?.isPaused = true
-            window.orderOut(nil)
+            guard targetWindow.isVisible else { return }
+            (targetWindow.contentView as? SKView)?.isPaused = true
+            targetWindow.orderOut(nil)
             startFullscreenMonitor()
+            hiddenForFullscreen = overlays.first?.window === targetWindow
             refreshStatusTitle()
             if settingsShown { refreshSettingsView() }
-        } else if (!isFullscreen || Cfg.showOverFullscreen) && hiddenForFullscreen {
-            hiddenForFullscreen = false
-            stopFullscreenMonitor()
+        } else if (!isFullscreen || Cfg.showOverFullscreen) && !targetWindow.isVisible {
             if !stopRequested {
-                scene.isPaused = false
-                (window.contentView as? SKView)?.isPaused = false
-                window.orderFrontRegardless()
+                targetScene.isPaused = false
+                (targetWindow.contentView as? SKView)?.isPaused = false
+                targetWindow.orderFrontRegardless()
             }
+            hiddenForFullscreen = overlays.first?.window === targetWindow ? false : hiddenForFullscreen
+            if overlays.allSatisfy({ $0.window.isVisible }) { stopFullscreenMonitor() }
             refreshStatusTitle()
             if settingsShown { refreshSettingsView() }
         }
@@ -263,9 +292,11 @@ import SpriteKit
         fullscreenTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self = self else { return }
-                let fs = self.detectFullscreenWindow()
-                if !fs || Cfg.showOverFullscreen {
-                    self.handleFullscreenState(fs)
+                for item in self.overlays where !item.window.isVisible {
+                    let fs = self.detectFullscreenWindow(on: item.scene.displayBounds)
+                    if !fs || Cfg.showOverFullscreen {
+                        self.handleFullscreenState(fs, window: item.window, scene: item.scene)
+                    }
                 }
             }
         }
@@ -276,8 +307,7 @@ import SpriteKit
         fullscreenTimer = nil
     }
 
-    func detectFullscreenWindow() -> Bool {
-        let myDisplay = CGDisplayBounds(CGMainDisplayID())
+    func detectFullscreenWindow(on myDisplay: CGRect) -> Bool {
         let myPID = getpid()
         let autoHideDock = DockTracker.isAutoHideEnabled()
         guard let info = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
@@ -1543,7 +1573,7 @@ import SpriteKit
         let oldSpeed = Cfg.fallSpeed
         Cfg.targetFlakes = Int(round(v))
         snowfallBadge?.stringValue = " \(snowfallLabel(Cfg.targetFlakes)) "
-        scene.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed)
+        forEachScene { $0.rescaleFlakeSpeeds(from: oldSpeed, to: Cfg.fallSpeed) }
     }
 
     func applyFlakeSize(_ v: Double) {
@@ -1561,7 +1591,7 @@ import SpriteKit
     func applyDrift(_ v: Double) {
         Cfg.driftDepth = CGFloat(round(v))
         driftBadge?.stringValue = " \(Int(Cfg.driftDepth)) pt "
-        scene.syncDriftDepth()
+        forEachScene { $0.syncDriftDepth() }
     }
 
     func applyTwinkle(_ v: Double) {
@@ -1572,13 +1602,13 @@ import SpriteKit
     func applyPlowSpeed(_ v: Double) {
         Cfg.plowSpeedScale = CGFloat(v)
         plowSpeedBadge?.stringValue = String(format: " %.1fx ", Cfg.plowSpeedScale)
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.updatePlowSpeedLive(spawnIfIdle: false)
+        if Cfg.plowLivePreview {
+            forEachScene { if !$0.isPaused { $0.updatePlowSpeedLive(spawnIfIdle: false) } }
             speedPreviewTimer?.invalidate()
             speedPreviewTimer = Timer.scheduledTimer(withTimeInterval: 0.32, repeats: false) { [weak self] _ in
                 Task { @MainActor [weak self] in
-                    guard let self = self, Cfg.plowLivePreview, !self.scene.isPaused else { return }
-                    self.scene.updatePlowSpeedLive(spawnIfIdle: true)
+                    guard let self = self, Cfg.plowLivePreview else { return }
+                    self.forEachScene { if !$0.isPaused { $0.updatePlowSpeedLive(spawnIfIdle: true) } }
                     self.refreshStatsLabels()
                 }
             }
@@ -1586,13 +1616,12 @@ import SpriteKit
     }
 
     func addTreeNow() {
-        guard !scene.isPaused else { return }
-        scene.addExtraTree()
+        forEachScene { if !$0.isPaused { $0.addExtraTree() } }
         treeSwitch?.isOn = true
     }
 
     func clearTreesNow() {
-        scene.clearTreesOneByOne()
+        forEachScene { $0.clearTreesOneByOne() }
     }
 
     func toggleDockHoverDropSnow() {
@@ -1621,8 +1650,8 @@ import SpriteKit
     func selectPlowStyle(_ idx: Int) {
         Cfg.plowStyle = max(0, min(3, idx))
         for (i, pill) in plowStylePills.enumerated() { pill.isSelectedState = (i == Cfg.plowStyle) }
-        if Cfg.plowLivePreview && !scene.isPaused {
-            scene.previewPlowStyle()
+        if Cfg.plowLivePreview {
+            forEachScene { if !$0.isPaused { $0.previewPlowStyle() } }
             refreshStatsLabels()
         }
     }
@@ -1640,7 +1669,7 @@ import SpriteKit
     func toggleChristmasTrees() {
         Cfg.christmasTreesEnabled.toggle()
         treeSwitch?.isOn = Cfg.christmasTreesEnabled
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        forEachScene { $0.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
     }
 
     func selectChristmasTreePlacement(_ idx: Int) {
@@ -1652,7 +1681,7 @@ import SpriteKit
         for (i, pill) in treePlacementPills.enumerated() {
             pill.isSelectedState = (i == Cfg.christmasTreePlacement)
         }
-        scene.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement)
+        forEachScene { $0.setChristmasTrees(Cfg.christmasTreesEnabled, placement: Cfg.christmasTreePlacement) }
     }
 
     func refreshBuddyUI() {
@@ -1665,19 +1694,28 @@ import SpriteKit
     }
 
     func adjustBuddy(_ kind: SnowScene.BuddyKind, delta: Int) {
-        if delta < -1 {
-            // 中间一键清零该角色
-            let cur = Cfg.buddyCounts[kind.rawValue]
-            for _ in 0..<cur { scene.adjustBuddyCount(kind: kind, delta: -1) }
-        } else {
-            scene.adjustBuddyCount(kind: kind, delta: delta)
+        let idx = kind.rawValue
+        guard Cfg.buddyCounts.indices.contains(idx) else { return }
+        let old = Cfg.buddyCounts[idx]
+        let next = delta < -1 ? 0 : max(0, min(3, old + delta))
+        if next > old && Cfg.buddyCounts.reduce(0, +) + next - old > 14 { return }
+        let wasEnabled = Cfg.dockBuddyEnabled
+        Cfg.buddyCounts[idx] = next
+        if next > 0 { Cfg.dockBuddyEnabled = true }
+        forEachScene {
+            if !wasEnabled && Cfg.dockBuddyEnabled { $0.setupBuddiesIfNeeded() }
+            $0.syncBuddyCount(kind: kind, target: next)
+        }
+        if Cfg.buddyCounts.reduce(0, +) == 0 {
+            Cfg.dockBuddyEnabled = false
+            forEachScene { $0.setDockBuddyEnabled(false) }
         }
         refreshBuddyUI()
     }
 
     func toggleDockBuddy() {
         Cfg.dockBuddyEnabled.toggle()
-        scene.setDockBuddyEnabled(Cfg.dockBuddyEnabled)
+        forEachScene { $0.setDockBuddyEnabled(Cfg.dockBuddyEnabled) }
         refreshBuddyUI()
     }
 
@@ -1723,7 +1761,7 @@ import SpriteKit
     func toggleGarlands() {
         Cfg.garlandsEnabled.toggle()
         garlandSwitch?.isOn = Cfg.garlandsEnabled
-        scene.rebuildGarlands()
+        forEachScene { $0.rebuildGarlands() }
     }
 
     func selectGarlandPreset(_ idx: Int) {
@@ -1733,18 +1771,18 @@ import SpriteKit
             garlandSwitch?.isOn = true
         }
         for (i, pill) in presetPills.enumerated() { pill.isSelectedState = (i == idx) }
-        scene.rebuildGarlands()
+        forEachScene { $0.rebuildGarlands() }
     }
 
     func toggleSnowOnWindows() {
         let next = !Cfg.snowOnWindows
-        scene.setSnowOnWindows(next)
+        forEachScene { $0.setSnowOnWindows(next) }
         winToggle?.isOn = next
     }
 
     func toggleSnowOnDock() {
         let next = !Cfg.snowOnDock
-        scene.setSnowOnDock(next)
+        forEachScene { $0.setSnowOnDock(next) }
         dockToggle?.isOn = next
         refreshSettingsView()
     }
@@ -1760,19 +1798,16 @@ import SpriteKit
     }
 
     func buildSnowmanNow() {
-        guard !scene.isPaused else { return }
-        scene.buildRandomSnowman()
+        forEachScene { if !$0.isPaused { $0.buildRandomSnowman() } }
         refreshStatsLabels()
     }
 
     func shakeItOffNow() {
-        guard !scene.isPaused else { return }
-        scene.shakeItOff()
+        forEachScene { if !$0.isPaused { $0.shakeItOff() } }
     }
 
     func snowBurstNow() {
-        guard !scene.isPaused else { return }
-        scene.snowBurst()
+        forEachScene { if !$0.isPaused { $0.snowBurst() } }
     }
 
     func selectSweepInterval(_ idx: Int) {
@@ -1790,13 +1825,15 @@ import SpriteKit
     func toggleShowOverFullscreen() {
         Cfg.showOverFullscreen.toggle()
         fullscreenSwitch?.isOn = Cfg.showOverFullscreen
-        handleFullscreenState(scene.hasFullscreenApp)
+        for item in overlays {
+            handleFullscreenState(item.scene.hasFullscreenApp, window: item.window, scene: item.scene)
+        }
     }
 
     func toggleSaveBattery() {
         Cfg.saveBattery.toggle()
         batteryPill?.isSelectedState = Cfg.saveBattery
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+        forEachWindow { ($0.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate() }
     }
 
     @objc func quitApp() {
@@ -1827,48 +1864,47 @@ import SpriteKit
         let generation = pauseGeneration
         if !scene.isPaused && !stopRequested {
             stopRequested = true
-            scene.snowfallEnabled = false
-            scene.clearAll()
-            (window.contentView as? SKView)?.isPaused = false
+            forEachScene { $0.snowfallEnabled = false; $0.clearAll() }
+            forEachWindow { ($0.contentView as? SKView)?.isPaused = false }
             refreshStatusTitle()
             refreshSettingsView()
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
                 guard let self = self,
                       self.pauseGeneration == generation,
                       self.stopRequested else { return }
-                self.scene.clearAll()
-                self.scene.isPaused = true
-                (self.window.contentView as? SKView)?.isPaused = true
-                self.window.orderOut(nil)
+                self.forEachScene { $0.clearAll(); $0.isPaused = true }
+                self.forEachWindow {
+                    ($0.contentView as? SKView)?.isPaused = true
+                    $0.orderOut(nil)
+                }
             }
         } else {
             stopRequested = false
             hiddenForFullscreen = false
             stopFullscreenMonitor()
-            scene.clearAll()
-            scene.snowfallEnabled = true
-            scene.isPaused = false
-            (window.contentView as? SKView)?.isPaused = false
-            window.orderFrontRegardless()
+            forEachScene { $0.clearAll(); $0.snowfallEnabled = true; $0.isPaused = false }
+            for item in overlays {
+                if !item.scene.hasFullscreenApp || Cfg.showOverFullscreen {
+                    (item.window.contentView as? SKView)?.isPaused = false
+                    item.window.orderFrontRegardless()
+                }
+            }
             refreshStatusTitle()
             refreshSettingsView()
         }
     }
 
     @objc func sweepNow() {
-        guard !scene.isPaused, !scene.cleanupActive else { return }
-        scene.startCleanup(force: true)
+        forEachScene { if !$0.isPaused && !$0.cleanupActive { $0.startCleanup(force: true) } }
         refreshStatsLabels()
     }
 
     @objc func flyNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer()
+        forEachScene { if !$0.isPaused { $0.startReindeer() } }
     }
 
     @objc func summonSantaNow() {
-        guard !scene.isPaused else { return }
-        scene.startReindeer(forceWithSanta: true)
+        forEachScene { if !$0.isPaused { $0.startReindeer(forceWithSanta: true) } }
     }
 
     @objc func toggleJingle() {
@@ -1877,8 +1913,7 @@ import SpriteKit
     }
 
     @objc func screensChanged() {
-        guard let screen = NSScreen.screens.first else { return }
-        window.setFrame(screen.frame, display: true)
-        (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+        rebuildOverlays()
+        refreshStatusTitle()
     }
 }

@@ -79,6 +79,11 @@ import SpriteKit
     private var batteryPill: PillButton?
     private var loginPill: PillButton?
     private var saverIdlePill: PillButton?
+    private var capturePill: PillButton?
+    private var wallThumbStack: NSStackView?
+    private var wallRotatePill: PillButton?
+    private var wallIntervalPill: PillButton?
+    private var wallThumbs: [WallpaperThumbButton] = []
 
     nonisolated var loginPlistURL: URL {
         let dir = FileManager.default.homeDirectoryForCurrentUser
@@ -162,9 +167,12 @@ import SpriteKit
         window.backgroundColor = .clear
         window.hasShadow = false
         window.ignoresMouseEvents = true
-        window.sharingType = .none
+        // 允许被屏幕录制 / 截图捕获（由面板开关控制，原为 .none，会导致录屏里看不到雪花）
+        Cfg.captureVisible = UserDefaults.standard.object(forKey: "wic_capture_visible") as? Bool ?? true
+        window.sharingType = Cfg.captureVisible ? .readOnly : .none
         window.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.statusWindow)) + 1)
         window.collectionBehavior = [.canJoinAllSpaces, .stationary, .fullScreenAuxiliary, .ignoresCycle]
+        WallpaperStore.shared.resumeIfNeeded()
 
         let view = OverlaySKView(frame: NSRect(origin: .zero, size: screen.frame.size))
         view.allowsTransparency = true
@@ -405,6 +413,11 @@ import SpriteKit
 
     func openSettings() {
         guard let p = settingsPanel, let button = statusItem.button, let bw = button.window else { return }
+        // 每次打开面板重新扫描壁纸文件夹，新增图片无需重启
+        let known = WallpaperStore.shared.urls.count
+        WallpaperStore.shared.reload()
+        if WallpaperStore.shared.urls.count != known { rebuildWallpaperThumbs() }
+        refreshWallpaperCard()
         refreshSettingsView()
         p.contentView?.layoutSubtreeIfNeeded()
         if let fit = p.contentView?.fittingSize {
@@ -801,6 +814,89 @@ import SpriteKit
 
         leftCol.addArrangedSubview(musicCard)
         musicCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
+        // 让音乐卡片按内容收缩，去掉曲目区上方的空白
+        musicStack.distribution = .fill
+        musicStack.setContentHuggingPriority(.required, for: .vertical)
+        musicCard.setContentHuggingPriority(.required, for: .vertical)
+        musicCard.setContentCompressionResistancePriority(.required, for: .vertical)
+
+        // 3B. 桌面壁纸卡片（本地壁纸库 + 一键换图 + 定时轮播）
+        let wallCard = CardView()
+        let wallStack = NSStackView()
+        wallStack.orientation = .vertical
+        wallStack.alignment = .leading
+        wallStack.spacing = 6
+        wallStack.edgeInsets = NSEdgeInsets(top: 9, left: 10, bottom: 9, right: 10)
+        wallStack.translatesAutoresizingMaskIntoConstraints = false
+        wallCard.addSubview(wallStack)
+        NSLayoutConstraint.activate([
+            wallStack.topAnchor.constraint(equalTo: wallCard.topAnchor),
+            wallStack.bottomAnchor.constraint(equalTo: wallCard.bottomAnchor),
+            wallStack.leadingAnchor.constraint(equalTo: wallCard.leadingAnchor),
+            wallStack.trailingAnchor.constraint(equalTo: wallCard.trailingAnchor),
+        ])
+
+        let wHeader = NSStackView()
+        wHeader.orientation = .horizontal
+        wHeader.alignment = .centerY
+        wHeader.spacing = 5
+        let wTag = makeLabel("🖼 桌面壁纸", size: 11, weight: .bold, color: PanelTheme.accentCyan)
+        let rotBtn = PillButton(title: "🔁 轮播", size: 9.5, weight: .medium,
+                                activeBg: PanelTheme.accentMint.withAlphaComponent(0.32),
+                                showDot: true, radius: 8, height: 19)
+        rotBtn.isSelectedState = WallpaperStore.shared.rotating
+        rotBtn.onTap = { [weak self] in
+            WallpaperStore.shared.setRotating(!WallpaperStore.shared.rotating)
+            self?.refreshWallpaperCard()
+        }
+        wallRotatePill = rotBtn
+        let ivBtn = PillButton(title: "⏱ \(WallpaperStore.shared.intervalMinutes) 分钟", size: 9.5, weight: .medium,
+                               bg: NSColor(calibratedWhite: 1, alpha: 0.06),
+                               radius: 8, height: 19)
+        ivBtn.onTap = { [weak self] in
+            WallpaperStore.shared.cycleInterval()
+            self?.refreshWallpaperCard()
+        }
+        wallIntervalPill = ivBtn
+        let wSp = NSView()
+        wSp.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        wHeader.addArrangedSubview(wTag)
+        wHeader.addArrangedSubview(wSp)
+        wHeader.addArrangedSubview(rotBtn)
+        wHeader.addArrangedSubview(ivBtn)
+        wallStack.addArrangedSubview(wHeader)
+        wHeader.widthAnchor.constraint(equalTo: wallStack.widthAnchor, constant: -20).isActive = true
+
+        let thumbScroll = NSScrollView()
+        thumbScroll.drawsBackground = false
+        thumbScroll.hasHorizontalScroller = false
+        thumbScroll.hasVerticalScroller = false
+        thumbScroll.horizontalScrollElasticity = .allowed
+        thumbScroll.translatesAutoresizingMaskIntoConstraints = false
+        let thumbStack = NSStackView()
+        thumbStack.orientation = .horizontal
+        thumbStack.alignment = .centerY
+        thumbStack.spacing = 6
+        thumbStack.translatesAutoresizingMaskIntoConstraints = false
+        thumbScroll.documentView = thumbStack
+        wallThumbStack = thumbStack
+        wallStack.addArrangedSubview(thumbScroll)
+        NSLayoutConstraint.activate([
+            thumbScroll.heightAnchor.constraint(equalToConstant: 43),
+            thumbScroll.widthAnchor.constraint(equalTo: wallStack.widthAnchor, constant: -20),
+            thumbStack.topAnchor.constraint(equalTo: thumbScroll.contentView.topAnchor),
+            thumbStack.bottomAnchor.constraint(equalTo: thumbScroll.contentView.bottomAnchor),
+            thumbStack.leadingAnchor.constraint(equalTo: thumbScroll.contentView.leadingAnchor),
+            thumbStack.heightAnchor.constraint(equalTo: thumbScroll.heightAnchor),
+        ])
+        rebuildWallpaperThumbs()
+
+        let wallHint = makeLabel("点缩略图即换壁纸 · 前 3 张内置，自己的图放 ~/Pictures/SnowTale壁纸", size: 9, color: PanelTheme.subText)
+        wallStack.addArrangedSubview(wallHint)
+        wallCard.setContentHuggingPriority(.required, for: .vertical)
+        leftCol.addArrangedSubview(wallCard)
+        wallCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
+        WallpaperStore.shared.onChange = { [weak self] in self?.refreshWallpaperCard() }
 
         // 3B. 圣诞伙伴与场景装饰卡片（驯鹿 + 圣诞老人驾车 + 圣诞树 + 6 位桌面宠伙伴）
         let partyCard = CardView()
@@ -994,6 +1090,10 @@ import SpriteKit
 
         leftCol.addArrangedSubview(partyCard)
         partyCard.widthAnchor.constraint(equalTo: leftCol.widthAnchor).isActive = true
+        // 左栏各卡片都按内容高度显示，避免被拉伸后出现大块空白
+        partyCard.setContentHuggingPriority(.required, for: .vertical)
+        partyCard.setContentCompressionResistancePriority(.required, for: .vertical)
+        leftCol.setContentHuggingPriority(.required, for: .vertical)
 
         // --- 右栏 (253pt)：天气微调 + 铲雪车样式速度 + 顶部彩灯/全屏 ---
         let rightCol = NSStackView()
@@ -1306,13 +1406,22 @@ import SpriteKit
                                   radius: 12, height: 23)
         saverBtn.onTap = { [weak self] in self?.startAuroraScreensaverNow() }
 
+        // 录屏 / 截图可见性开关（紧挨圣诞屏保）
+        let capBtn = PillButton(title: Cfg.captureVisible ? "📷 录屏" : "🙈 隐藏",
+                                size: 10, weight: .medium,
+                                activeBg: PanelTheme.accentCyan.withAlphaComponent(0.32),
+                                showDot: true, radius: 12, height: 23)
+        capBtn.isSelectedState = Cfg.captureVisible
+        capBtn.onTap = { [weak self] in self?.toggleCaptureVisible() }
+        capturePill = capBtn
+
         let idleBtn = PillButton(title: "⏱ 关", size: 9.5, weight: .medium,
                                  activeBg: PanelTheme.accentCyan.withAlphaComponent(0.32),
                                  showDot: true, radius: 12, height: 23)
         idleBtn.onTap = { [weak self] in self?.cycleScreensaverIdle() }
         saverIdlePill = idleBtn
 
-        let axBtn = PillButton(title: "🎯 精确贴合 Dock（去授权）", size: 10, weight: .semibold,
+        let axBtn = PillButton(title: "🎯 Dock 未贴合", size: 10, weight: .semibold,
                                textColor: NSColor(calibratedWhite: 0.08, alpha: 1.0),
                                bg: PanelTheme.accentGold.withAlphaComponent(0.95),
                                activeBg: PanelTheme.accentMint.withAlphaComponent(0.26),
@@ -1329,7 +1438,7 @@ import SpriteKit
         }
         axPill = axBtn
 
-        let tipTf = makeLabel("拖动雪球叠三层可成雪人 · 点击小狗互动", size: 9.5, color: PanelTheme.subText)
+        let tipTf = makeLabel("雪球叠三层可成雪人", size: 9.5, color: PanelTheme.subText)
         tipLabel = tipTf
 
         let fSp = NSView()
@@ -1337,6 +1446,7 @@ import SpriteKit
         footer.addArrangedSubview(batBtn)
         footer.addArrangedSubview(logBtn)
         footer.addArrangedSubview(saverBtn)
+        footer.addArrangedSubview(capBtn)
         footer.addArrangedSubview(idleBtn)
         footer.addArrangedSubview(fSp)
         footer.addArrangedSubview(tipTf)
@@ -1431,11 +1541,11 @@ import SpriteKit
         axPill?.isHidden = !needDockAX
         tipLabel?.isHidden = needDockAX
         if trusted || !scene.dockIsEstimated {
-            axPill?.setTitle("✅ 精确贴合 Dock 已开启")
+            axPill?.setTitle("✅ Dock 已贴合")
             axPill?.setTextColor(PanelTheme.titleText)
             axPill?.isSelectedState = true
         } else {
-            axPill?.setTitle("🎯 精确贴合 Dock（去授权）")
+            axPill?.setTitle("🎯 Dock 未贴合")
             axPill?.setTextColor(NSColor(calibratedWhite: 0.08, alpha: 1.0))
             axPill?.isSelectedState = false
         }
@@ -1446,6 +1556,34 @@ import SpriteKit
         saverIdlePill?.isSelectedState = Cfg.screensaverIdleSeconds > 0
         refreshMusicUI()
         refreshStatsLabels()
+    }
+
+    func rebuildWallpaperThumbs() {
+        guard let stack = wallThumbStack else { return }
+        for v in stack.arrangedSubviews {
+            stack.removeArrangedSubview(v)
+            v.removeFromSuperview()
+        }
+        wallThumbs.removeAll()
+        let store = WallpaperStore.shared
+        for (i, u) in store.urls.enumerated() {
+            let t = WallpaperThumbButton(url: u, size: NSSize(width: 74, height: 42))
+            t.isPicked = (i == store.currentIndex)
+            t.onClick = { [weak self] in
+                WallpaperStore.shared.apply(index: i)
+                self?.refreshWallpaperCard()
+            }
+            stack.addArrangedSubview(t)
+            wallThumbs.append(t)
+        }
+    }
+
+    func refreshWallpaperCard() {
+        let store = WallpaperStore.shared
+        wallRotatePill?.isSelectedState = store.rotating
+        wallIntervalPill?.setTitle("⏱ \(store.intervalMinutes) 分钟")
+        if wallThumbs.count != store.urls.count { rebuildWallpaperThumbs() }
+        for (i, t) in wallThumbs.enumerated() { t.isPicked = (i == store.currentIndex) }
     }
 
     func rebuildTrackList() {
@@ -1797,6 +1935,15 @@ import SpriteKit
         Cfg.saveBattery.toggle()
         batteryPill?.isSelectedState = Cfg.saveBattery
         (window.contentView as? SKView)?.preferredFramesPerSecond = targetFrameRate()
+    }
+
+    /// 切换雪花是否参与屏幕录制 / 截图
+    func toggleCaptureVisible() {
+        Cfg.captureVisible.toggle()
+        UserDefaults.standard.set(Cfg.captureVisible, forKey: "wic_capture_visible")
+        window?.sharingType = Cfg.captureVisible ? .readOnly : .none
+        capturePill?.isSelectedState = Cfg.captureVisible
+        capturePill?.setTitle(Cfg.captureVisible ? "📷 录屏" : "🙈 隐藏")
     }
 
     @objc func quitApp() {

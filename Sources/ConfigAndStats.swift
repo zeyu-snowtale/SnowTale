@@ -56,6 +56,7 @@ enum Cfg {
 
     static var showOverFullscreen = true     // 在全屏应用上方下雪
     static var saveBattery = false           // 省电模式（降帧并减少雪花数）
+    static var captureVisible = true         // 录屏/截图是否能看到雪花（true=可录，false=隐藏）
     static var screensaverIdleSeconds = 0    // 圣诞屏保空闲自动触发秒数（0=仅手动，30/60/180/300/600）
 
     static var reindeerInterval: CGFloat = 600  // 驯鹿多久飞过一次
@@ -158,6 +159,13 @@ private let dynamicCoreDockGetOrientation: CoreDockGetOrientationFn? = {
 
     init() {
         isTrusted = AXIsProcessTrusted()
+    }
+
+    /// 读取系统「自动隐藏程序坞」开关（无需任何权限）。
+    nonisolated static func isAutoHideEnabled() -> Bool {
+        let defaults = UserDefaults(suiteName: "com.apple.dock")
+        defaults?.synchronize()
+        return defaults?.bool(forKey: "autohide") ?? false
     }
 
     @discardableResult

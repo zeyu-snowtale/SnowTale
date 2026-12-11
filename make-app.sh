@@ -21,6 +21,10 @@ strip -x "$APP/Contents/MacOS/WinterIsComing"
 if [ -d "assets/music" ]; then
     cp -f assets/music/*.mp3 "$APP/Contents/Resources/Music/"
 fi
+if [ -d "assets/wallpapers" ]; then
+    mkdir -p "$APP/Contents/Resources/Wallpapers"
+    cp -f assets/wallpapers/*.jpg "$APP/Contents/Resources/Wallpapers/"
+fi
 if [ -f "assets/AppIcon.icns" ]; then
     cp -f "assets/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 fi

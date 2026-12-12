@@ -33,7 +33,7 @@ enum Cfg {
     static let maxBalls = 20                 // 停放着的雪球超过这个数量时，被移除最旧的那些
     static let dockGain: CGFloat = 3.0       // 落到程序坞上的雪按这个倍数计算，好让它堆得起来
 
-    static var snowOnWindows = true          // 窗口顶部积雪
+    static var snowOnWindows = false          // 窗口顶部积雪
     static var snowOnDock = true             // 程序坞积雪
     static var dockHoverDropSnow = false     // Dock 图标放大时是否震落 Dock 积雪与雪球（默认关闭，平滑跟随）
     static var autoClear = true              // 地面堆满时是否让铲雪车自动出动
@@ -47,14 +47,14 @@ enum Cfg {
     static let sweepDuration: CGFloat = 7.0  // 铲雪车走完整个屏幕需要的基准秒数
     static var sweepInterval: CGFloat = 180  // 距上次清扫这么多秒后铲雪车也会自己出来
 
-    static var garlandsEnabled = true        // 顶部彩灯串开关
+    static var garlandsEnabled = false        // 顶部彩灯串开关
     static var garlandPreset = 0             // 0 经典 / 1 暖光 / 2 冰晶 / 3 糖果
     static var garlandTwinkle: CGFloat = 0.45 // 闪烁速度（0 慢呼吸 ... 1 派对快闪）
 
     static var christmasTreesEnabled = true  // Dock / 屏幕底部圣诞树装饰开关
     static var christmasTreePlacement = 0    // 0 仅 Dock 两侧 / 1 仅屏幕底部 / 2 Dock + 底部
 
-    static var showOverFullscreen = true     // 在全屏应用上方下雪
+    static var showOverFullscreen = false    // 在全屏应用上方下雪
     static var saveBattery = false           // 省电模式（降帧并减少雪花数）
     static var screensaverIdleSeconds = 0    // 圣诞屏保空闲自动触发秒数（0=仅手动，30/60/180/300/600）
 
